@@ -8,6 +8,7 @@ use std::io::{self, BufReader, Error, prelude::*};
 use std::net::{TcpListener, TcpStream};
 use std::num::ParseIntError;
 use std::str::FromStr;
+use std::string::FromUtf8Error;
 use std::thread;
 use std::time::Duration;
 use thiserror::Error;
@@ -77,6 +78,8 @@ enum ReceiverError {
     IO(#[from] io::Error),
     #[error("Serde error")]
     Serde(#[from] serde_json::Error),
+    #[error("Conversion error")]
+    FromUTF8(#[from] FromUtf8Error),
     #[error("Regex error")]
     RegexError,
     #[error("SQLX error")]
@@ -86,6 +89,27 @@ enum ReceiverError {
     #[error("Generic unknown error")]
     Unknown,
 }
+
+impl ReceiverError {
+    fn to_status(&self) -> i32 {
+        match &self {
+            ReceiverError::ParseInt(_) => 500,
+            ReceiverError::IO(_) => 500,
+            ReceiverError::Serde(_) => 400,
+            ReceiverError::RegexError => 400,
+            ReceiverError::SQLXError => 502,
+            ReceiverError::Structures => 500,
+            ReceiverError::Unknown => 418,
+            ReceiverError::FromUTF8(_) => 500,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ServerResponse {
+    status: i32
+}
+
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
@@ -94,6 +118,7 @@ struct Args {
 }
 
 fn main() -> Result<(), ReceiverError> {
+    println!("INITIALIZING DB CONNECTION.");
     let args: Args = Args::parse();
 
     let db = futures::executor::block_on(async {
@@ -108,17 +133,27 @@ fn main() -> Result<(), ReceiverError> {
             .expect("ERROR: Could not open database connection")
     });
 
+    println!("STARTING LISTENER.");
+
     let addr = "127.0.0.1:".to_owned() + &args.port.to_string();
     let listener = TcpListener::bind(addr)?;
 
     loop {
         for stream in listener.incoming() {
             if let Ok(mut st) = stream {
+                dbg!(&st);
                 let _ = st.set_write_timeout(Some(Duration::new(5, 0)));
                 let _ = st.set_read_timeout(Some(Duration::new(5, 0)));
+                
+                let mut len_buf = [0u8; 4];
+                st.read_exact(&mut len_buf)?;
+                let in_len = u32::from_be_bytes(len_buf);
 
-                let mut read_buf = String::new();
-                st.read_to_string(&mut read_buf)?;
+                let mut buffer = vec![0u8; in_len.try_into().unwrap()];
+                st.read_exact(&mut buffer)?;
+                let read_buf = String::from_utf8(buffer)?;
+                dbg!(&read_buf);
+
                 let response: Entry = serde_json::from_str(&read_buf)?;
 
                 let entry_type: &Type = &response.r#type;
@@ -134,11 +169,18 @@ fn main() -> Result<(), ReceiverError> {
                                 received_time
                             ).execute(&db).await
                         }) {
-                            Ok(_) => {
-                                println!("SUCCESS: Saved {} to database.", response.info);
+                            Ok(_test) => {
+                                dbg!("sqlite res", _test);
+                                println!("SUCCESS (COMMENT): Saved {} to database.", response.info);
+                                let _ = serv_response(Ok(()), &st);
                             }
-                            Err(e) => {
-                                println!("FAILED: Could not save {} to database.", response.info);
+                            Err(e ) => {
+                                println!(
+                                    "FAILED (COMMENT): Could not save {} to database. ({})",
+                                    response.info,
+                                    e.to_string()
+                                );
+                                let _ = serv_response(Err(ReceiverError::SQLXError), &st);
                             }
                         };
                     }
@@ -154,11 +196,14 @@ fn main() -> Result<(), ReceiverError> {
                                 ).execute(&db).await
                             }) {
                                 Ok(_) => {
-                                    println!("SUCCESS: Saved {} to database.", entry_split.0);
+                                    println!(
+                                        "SUCCESS (TASK;TIMED): Saved {} to database.",
+                                        entry_split.0
+                                    );
                                 }
                                 Err(e) => {
                                     println!(
-                                        "FAILED: Could not save {} to database.",
+                                        "FAILED (TASK;TIMED): Could not save {} to database.",
                                         entry_split.0
                                     );
                                 }
@@ -174,12 +219,16 @@ fn main() -> Result<(), ReceiverError> {
                             ).execute(&db).await
                             }) {
                                 Ok(suc) => {
-                                    println!("SUCCESS: Saved {} to database.", response.info);
+                                    println!(
+                                        "SUCCESS (TASK;UNTIMED): Saved {} to database.",
+                                        response.info
+                                    );
                                 }
                                 Err(e) => {
                                     println!(
-                                        "FAILED: Could not save {} to database.",
-                                        response.info
+                                        "FAILED (TASK;UNTIMED): Could not save {} to database. ({})",
+                                        response.info,
+                                        e.to_string()
                                     );
                                 }
                             };
@@ -197,23 +246,30 @@ fn main() -> Result<(), ReceiverError> {
                                 ).execute(&db).await
                             }) {
                                 Ok(_) => {
-                                    println!("SUCCESS: Saved {} to database.", entry_split.0);
+                                    println!(
+                                        "SUCCESS (REMINDER): Saved {} to database.",
+                                        entry_split.0
+                                    );
                                 }
                                 Err(e) => {
                                     println!(
-                                        "FAILED: Could not save {} to database.",
-                                        entry_split.0
+                                        "FAILED (REMINDER): Could not save {} to database. ({})",
+                                        entry_split.0,
+                                        e.to_string()
                                     );
                                 }
                             };
                         } else {
-                            println!("FAILED: Could not save {} to database.", response.info);
+                            println!(
+                                "FAILED (REMINDER): Could not save {} to database due to time parsing.",
+                                response.info
+                            );
                         }
                     }
                 }
             } else {
                 // do i need this?
-                println!("FAILED (Connection): New connection detected, could not connect.");
+                println!("FAILED (CONN): New connection detected, could not connect.");
             }
         }
     }
@@ -229,7 +285,7 @@ fn parse_time(comment: String) -> Result<(String, i64), ReceiverError> {
             let duration = humantime_str
                 .parse::<humantime::Duration>()
                 .expect(&format!(
-                    "HUMANTIME ERROR: Could not parse time from string {}",
+                    "ERROR (HUMANTIME): Could not parse time from string {}.",
                     humantime_str
                 ))
                 .as_secs();
@@ -244,4 +300,18 @@ fn parse_time(comment: String) -> Result<(String, i64), ReceiverError> {
     };
 
     res
+}
+
+fn serv_response(res: Result<(), ReceiverError>, mut tcp: &TcpStream) -> Result<(), std::io::Error> {
+    let program_status = match res {
+        Ok(_) => 200,
+        Err(e) => e.to_status()
+    };
+
+    let response = serde_json::to_string(&ServerResponse {
+        status: program_status,
+    }).unwrap();
+    let response_data = response.as_bytes();
+    let _ = tcp.write_all(&response_data);
+    tcp.flush()
 }

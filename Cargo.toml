@@ -12,6 +12,6 @@ humantime = "2.3.0"
 regex = "1.12.2"
 serde = "1.0.228"
 serde_json = "1.0.145"
-sqlx = { version = "0.8.6", features = [ "sqlite" ] }
+sqlx = { version = "0.8.6", features = [ "sqlite", "runtime-async-std" ] }
 thiserror = "2.0.17"
 tokio = "1.48.0"
