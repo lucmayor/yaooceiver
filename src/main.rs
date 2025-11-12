@@ -107,7 +107,7 @@ impl ReceiverError {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct ServerResponse {
-    status: i32
+    status: i32,
 }
 
 #[derive(Parser, Debug)]
@@ -144,7 +144,7 @@ fn main() -> Result<(), ReceiverError> {
                 dbg!(&st);
                 let _ = st.set_write_timeout(Some(Duration::new(5, 0)));
                 let _ = st.set_read_timeout(Some(Duration::new(5, 0)));
-                
+
                 let mut len_buf = [0u8; 4];
                 st.read_exact(&mut len_buf)?;
                 let in_len = u32::from_be_bytes(len_buf);
@@ -174,7 +174,7 @@ fn main() -> Result<(), ReceiverError> {
                                 println!("SUCCESS (COMMENT): Saved {} to database.", response.info);
                                 let _ = serv_response(Ok(()), &st);
                             }
-                            Err(e ) => {
+                            Err(e) => {
                                 println!(
                                     "FAILED (COMMENT): Could not save {} to database. ({})",
                                     response.info,
@@ -276,41 +276,57 @@ fn main() -> Result<(), ReceiverError> {
 }
 
 fn parse_time(comment: String) -> Result<(String, i64), ReceiverError> {
-    let reg = Regex::new(r"^(<entry>.*)\s(?:by|in)\s(<time>.*)$").unwrap();
+    dbg!(&comment);
+    let reg = Regex::new(r"^(.*)\s(?:by|in)\s(.*)$").unwrap();
     let res: Result<(String, i64), ReceiverError> = match reg.captures(&comment) {
         Some(res) => {
-            let entry_str = &res["entry"];
-            let humantime_str = &res["time"];
+            dbg!(&res);
+            let entry_str = &res[1];
+            let humantime_str = &res[2];
 
-            let duration = humantime_str
-                .parse::<humantime::Duration>()
-                .expect(&format!(
-                    "ERROR (HUMANTIME): Could not parse time from string {}.",
-                    humantime_str
-                ))
-                .as_secs();
+            let timestamp: i64 = match humantime_str {
+                "15" => (chrono::offset::Local::now() + Duration::from_secs(900)).timestamp(),
+                "30" => (chrono::offset::Local::now() + Duration::from_secs(1800)).timestamp(),
+                "45" => (chrono::offset::Local::now() + Duration::from_secs(2700)).timestamp(),
+                others => {
+                    let duration = others
+                        .parse::<humantime::Duration>()
+                        .expect(&format!(
+                            "ERROR (HUMANTIME): Could not parse time from string '{}'.",
+                            humantime_str
+                        ))
+                        .as_secs();
 
-            let timestamp = (chrono::Local::now()
-                + TimeDelta::try_seconds(duration.try_into().unwrap()).unwrap())
-            .timestamp();
+                    (chrono::Local::now()
+                        + TimeDelta::try_seconds(duration.try_into().unwrap()).unwrap())
+                    .timestamp()
+                }
+            };
 
             Ok((entry_str.to_owned(), timestamp))
         }
-        None => Err(ReceiverError::RegexError),
+        None => {
+            println!("ERROR? (REGEX): Couldn't parse from result!");
+            Err(ReceiverError::RegexError)
+        }
     };
 
     res
 }
 
-fn serv_response(res: Result<(), ReceiverError>, mut tcp: &TcpStream) -> Result<(), std::io::Error> {
+fn serv_response(
+    res: Result<(), ReceiverError>,
+    mut tcp: &TcpStream,
+) -> Result<(), std::io::Error> {
     let program_status = match res {
         Ok(_) => 200,
-        Err(e) => e.to_status()
+        Err(e) => e.to_status(),
     };
 
     let response = serde_json::to_string(&ServerResponse {
         status: program_status,
-    }).unwrap();
+    })
+    .unwrap();
     let response_data = response.as_bytes();
     let _ = tcp.write_all(&response_data);
     tcp.flush()
