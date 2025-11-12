@@ -1,0 +1,12 @@
+[package]
+name = "terminalaccepter"
+authors = ["Luc Mayor <mayor@luc.pw>"]
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4.5.51", features = ["derive"] }
+serde = "1.0.228"
+serde_json = "1.0.145"
+sqlx = { version = "0.8.6", features = [ "sqlite" ] }
+thiserror = "2.0.17"
