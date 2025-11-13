@@ -26,7 +26,7 @@ CREATE TABLE reminders
   );
 
 -- id: id in respective table.
--- folder: 'tasks', 'comments', 'reminders'
+-- folder: 't':tasks, 'c':comments, 'r':reminders
 CREATE TABLE tags
   (
      id     INTEGER,

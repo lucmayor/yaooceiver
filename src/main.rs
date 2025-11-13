@@ -2,14 +2,11 @@ use chrono::TimeDelta;
 use clap::Parser;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::fs::File;
-use std::io::{self, BufReader, Error, prelude::*};
+use std::io::{self, prelude::*};
 use std::net::{TcpListener, TcpStream};
 use std::num::ParseIntError;
 use std::str::FromStr;
 use std::string::FromUtf8Error;
-use std::thread;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -86,7 +83,7 @@ enum ReceiverError {
     SQLXError,
     #[error("Structurization error")]
     Structures,
-    #[error("Generic unknown error")]
+    #[error("Generic error")]
     Unknown,
 }
 
@@ -159,6 +156,7 @@ fn main() -> Result<(), ReceiverError> {
                 let entry_type: &Type = &response.r#type;
 
                 let received_time = chrono::Local::now().timestamp();
+                let mut input_id: Option<i64> = None;
                 match entry_type {
                     Type::Comment => {
                         let _exec = match futures::executor::block_on(async {
@@ -169,9 +167,9 @@ fn main() -> Result<(), ReceiverError> {
                                 received_time
                             ).execute(&db).await
                         }) {
-                            Ok(_test) => {
-                                dbg!("sqlite res", _test);
+                            Ok(sql_res) => {
                                 println!("SUCCESS (COMMENT): Saved {} to database.", response.info);
+                                input_id = Some(sql_res.last_insert_rowid());
                                 let _ = serv_response(Ok(()), &st);
                             }
                             Err(e) => {
@@ -195,16 +193,19 @@ fn main() -> Result<(), ReceiverError> {
                                     received_time
                                 ).execute(&db).await
                             }) {
-                                Ok(_) => {
+                                Ok(sql_res) => {
                                     println!(
                                         "SUCCESS (TASK;TIMED): Saved {} to database.",
                                         entry_split.0
                                     );
+                                    input_id = Some(sql_res.last_insert_rowid());
+                                    let _ = serv_response(Ok(()), &st);
                                 }
                                 Err(e) => {
                                     println!(
-                                        "FAILED (TASK;TIMED): Could not save {} to database.",
-                                        entry_split.0
+                                        "FAILED (TASK;TIMED): Could not save {} to database. ({})",
+                                        entry_split.0,
+                                        e.to_string()
                                     );
                                 }
                             };
@@ -218,11 +219,13 @@ fn main() -> Result<(), ReceiverError> {
                                 received_time
                             ).execute(&db).await
                             }) {
-                                Ok(suc) => {
+                                Ok(sql_res) => {
                                     println!(
                                         "SUCCESS (TASK;UNTIMED): Saved {} to database.",
                                         response.info
                                     );
+                                    input_id = Some(sql_res.last_insert_rowid());
+                                    let _ = serv_response(Ok(()), &st);
                                 }
                                 Err(e) => {
                                     println!(
@@ -245,11 +248,13 @@ fn main() -> Result<(), ReceiverError> {
                                     received_time
                                 ).execute(&db).await
                             }) {
-                                Ok(_) => {
+                                Ok(sql_res) => {
                                     println!(
                                         "SUCCESS (REMINDER): Saved {} to database.",
                                         entry_split.0
                                     );
+                                    input_id = Some(sql_res.last_insert_rowid());
+                                    let _ = serv_response(Ok(()), &st);
                                 }
                                 Err(e) => {
                                     println!(
@@ -267,6 +272,37 @@ fn main() -> Result<(), ReceiverError> {
                         }
                     }
                 }
+
+                if let Some(row_id) = input_id {
+                    for tag in response.tags {
+                        let _exec = match futures::executor::block_on(async {
+                            let type_str: String = response.r#type.to_string();
+                            sqlx::query!(
+                                "INSERT INTO tags (id, folder, tag) VALUES (?, ?, ?)",
+                                row_id,
+                                type_str,
+                                tag
+                            )
+                            .execute(&db)
+                            .await
+                        }) {
+                            Ok(_) => {
+                                println!(
+                                    "SUCCESS (TAG): Saved tag {} to DB for {}.",
+                                    tag, response.info
+                                );
+                            }
+                            Err(e) => {
+                                println!(
+                                    "FAILED (COMMENT): Could not save tag {} for {} to database. ({})",
+                                    tag,
+                                    response.info,
+                                    e.to_string()
+                                );
+                            }
+                        };
+                    }
+                }
             } else {
                 // do i need this?
                 println!("FAILED (CONN): New connection detected, could not connect.");
@@ -276,11 +312,11 @@ fn main() -> Result<(), ReceiverError> {
 }
 
 fn parse_time(comment: String) -> Result<(String, i64), ReceiverError> {
-    dbg!(&comment);
+    // dbg!(&comment);
     let reg = Regex::new(r"^(.*)\s(?:by|in)\s(.*)$").unwrap();
     let res: Result<(String, i64), ReceiverError> = match reg.captures(&comment) {
         Some(res) => {
-            dbg!(&res);
+            // dbg!(&res);
             let entry_str = &res[1];
             let humantime_str = &res[2];
 
@@ -328,6 +364,12 @@ fn serv_response(
     })
     .unwrap();
     let response_data = response.as_bytes();
-    let _ = tcp.write_all(&response_data);
+    let response_size = (response_data.len() as u32).to_be_bytes();
+
+    let _sizeout = tcp.write_all(&response_size);
+    let _dataout = tcp.write_all(&response_data);
+
+    dbg!(&_sizeout, &_dataout);
+
     tcp.flush()
 }
