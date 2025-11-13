@@ -1,5 +1,5 @@
 # `yaooceiver`
-server side of the `yaoo` project
+server side of the  [`yaoo`](https://github.com/lucmayor/yaoo) project
 
 ---
 
